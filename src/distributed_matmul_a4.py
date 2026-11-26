@@ -10,7 +10,6 @@ os.environ["NUMEXPR_NUM_THREADS"] = "1"
 
 import psutil
 import numpy as np
-import dask
 import dask.array as da
 from dask.distributed import Client, LocalCluster
 
@@ -33,12 +32,15 @@ def zero_matrix_np(n):
     return np.zeros((n, n), dtype=np.float64)
 
 
-def get_process_peak_kib():
-    proc = psutil.Process(os.getpid())
-    info = proc.memory_info()
-    if hasattr(info, "peak_wset"):
-        return float(info.peak_wset) / 1024.0
-    return float(info.rss) / 1024.0
+def get_pid_peak_kib(pid):
+    try:
+        proc = psutil.Process(pid)
+        info = proc.memory_info()
+        if hasattr(info, "peak_wset"):
+            return float(info.peak_wset) / 1024.0
+        return float(info.rss) / 1024.0
+    except psutil.Error:
+        return 0.0
 
 
 def build_distributed_arrays(client, A_np, B_np, grid_dim):
@@ -52,16 +54,18 @@ def build_distributed_arrays(client, A_np, B_np, grid_dim):
     for r_block in a_row_splits:
         row_list = []
         for tile in np.split(r_block, splits, axis=1):
-            fut = client.scatter(tile, broadcast=False)
-            row_list.append(da.from_delayed(fut, shape=tile.shape, dtype=np.float64))
+            c_tile = np.ascontiguousarray(tile)
+            fut = client.scatter(c_tile, broadcast=False, hash=False)
+            row_list.append(da.from_delayed(fut, shape=c_tile.shape, dtype=np.float64))
         a_blocks.append(row_list)
 
     b_blocks = []
     for r_block in b_row_splits:
         row_list = []
         for tile in np.split(r_block, splits, axis=1):
-            fut = client.scatter(tile, broadcast=False)
-            row_list.append(da.from_delayed(fut, shape=tile.shape, dtype=np.float64))
+            c_tile = np.ascontiguousarray(tile)
+            fut = client.scatter(c_tile, broadcast=False, hash=False)
+            row_list.append(da.from_delayed(fut, shape=c_tile.shape, dtype=np.float64))
         b_blocks.append(row_list)
 
     A_da = da.block(a_blocks)
@@ -144,16 +148,18 @@ def main():
 
         scatter_bytes = 2 * n * n * 8
         gather_bytes = n * n * 8
+        workers_meta = client.scheduler_info().get("workers", {})
+        worker_pids = [w.get("pid") for w in workers_meta.values() if w.get("pid")]
 
         for r in range(1, reps + 1):
             C_res, scatter_s, compute_collect_s = run_distributed_matmul(client, A_np, B_np, grid_dim)
             t_now = time.perf_counter()
             end_to_end_s = (t_now - t_e2e_0) if r == 1 else (setup_s + scatter_s + compute_collect_s)
             chk = float(np.sum(C_res))
-            worker_peaks = client.run(get_process_peak_kib)
-            max_worker_kib = max(worker_peaks.values()) if worker_peaks else 0.0
-            sum_worker_kib = sum(worker_peaks.values()) if worker_peaks else 0.0
-            driver_kib = get_process_peak_kib()
+            peaks = [get_pid_peak_kib(pid) for pid in worker_pids]
+            max_worker_kib = max(peaks) if peaks else 0.0
+            sum_worker_kib = sum(peaks) if peaks else 0.0
+            driver_kib = get_pid_peak_kib(os.getpid())
             print(
                 f"Distributed_Dask,{n},float64,{workers},{grid_dim},{r},"
                 f"{setup_s:.9f},{scatter_s:.9f},{compute_collect_s:.9f},{end_to_end_s:.9f},"
