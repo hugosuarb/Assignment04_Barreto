@@ -11,7 +11,7 @@ CrossParadigm,Distributed_Dask,500,1,COMPLETED
 CrossParadigm,Distributed_Dask,500,2,COMPLETED
 CrossParadigm,Distributed_Dask,500,4,COMPLETED
 CrossParadigm,Distributed_Dask,500,8,COMPLETED
-CrossParadigm,Sequential_Python,1000,1,TIMEOUT_240.0S
+CrossParadigm,Sequential_Python,1000,1,TIMEOUT_120.0S
 CrossParadigm,Parallel_OpenMP_C,1000,8,COMPLETED
 CrossParadigm,Distributed_Dask,1000,1,COMPLETED
 CrossParadigm,Distributed_Dask,1000,2,COMPLETED

@@ -43,6 +43,30 @@ def get_pid_peak_kib(pid):
         return 0.0
 
 
+def get_worker_peaks_kib(cluster, client):
+    worker_pids = []
+    for nanny in cluster.workers.values():
+        proc_obj = getattr(nanny, "process", None)
+        pid = getattr(proc_obj, "pid", None)
+        if pid:
+            worker_pids.append(pid)
+    if not worker_pids:
+        try:
+            worker_pids = [c.pid for c in psutil.Process(os.getpid()).children(recursive=True)]
+        except psutil.Error:
+            worker_pids = []
+    peaks = [get_pid_peak_kib(pid) for pid in worker_pids]
+    peaks = [p for p in peaks if p > 0.0]
+    if not peaks:
+        workers_meta = client.scheduler_info().get("workers", {})
+        peaks = [
+            float(w.get("metrics", {}).get("memory", 0.0)) / 1024.0
+            for w in workers_meta.values()
+        ]
+        peaks = [p for p in peaks if p > 0.0]
+    return peaks
+
+
 def build_distributed_arrays(client, A_np, B_np, grid_dim):
     n = A_np.shape[0]
     chunk_size = math.ceil(n / grid_dim)
@@ -110,7 +134,6 @@ def main():
         A_np = generate_matrix_np(n, seed)
         B_np = generate_matrix_np(n, seed + 1)
 
-    t_e2e_0 = time.perf_counter()
     t_setup_0 = time.perf_counter()
     cluster = LocalCluster(
         n_workers=workers,
@@ -148,15 +171,12 @@ def main():
 
         scatter_bytes = 2 * n * n * 8
         gather_bytes = n * n * 8
-        workers_meta = client.scheduler_info().get("workers", {})
-        worker_pids = [w.get("pid") for w in workers_meta.values() if w.get("pid")]
 
         for r in range(1, reps + 1):
             C_res, scatter_s, compute_collect_s = run_distributed_matmul(client, A_np, B_np, grid_dim)
-            t_now = time.perf_counter()
-            end_to_end_s = (t_now - t_e2e_0) if r == 1 else (setup_s + scatter_s + compute_collect_s)
+            end_to_end_s = setup_s + scatter_s + compute_collect_s
             chk = float(np.sum(C_res))
-            peaks = [get_pid_peak_kib(pid) for pid in worker_pids]
+            peaks = get_worker_peaks_kib(cluster, client)
             max_worker_kib = max(peaks) if peaks else 0.0
             sum_worker_kib = sum(peaks) if peaks else 0.0
             driver_kib = get_pid_peak_kib(os.getpid())
